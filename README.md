@@ -1,2 +1,82 @@
-# A2Z-PSP
-Alphabetical and manual game menu sorting for PSP, with Game Categories Lite support.
+# A2Z PSP 0.3.0
+
+A2Z PSP applies alphabetical or manual order to the Game menu on a PSP with
+custom firmware. Alphabetical order uses the title stored in each game or app,
+sorts numbers in sequence (Game 2 before Game 10), and uses the file or folder
+name when it cannot read a title.
+
+Developed by **Reto** at **RefurbedTech**. [GitHub repository](https://github.com/RT-Online/A2Z-PSP).
+
+## Install
+
+1. Unzip the download. To upgrade, replace the `EBOOT.PBP` inside your
+   existing `MENUAZ` folder. For a new install, copy
+   `PSP/GAME/MENUAZ` into the matching folder on the Memory Stick (`ms0:`) or
+   PSP Go System Storage (`ef0:`).
+2. If Game Categories Lite hides uncategorized apps, put the `MENUAZ` folder
+   inside an existing visible category. For example,
+   `ef0:/PSP/GAME/CAT_Utilities/MENUAZ/EBOOT.PBP`.
+3. Disconnect USB and launch **A2Z PSP** from the Game menu. On a PSP Go
+   with a Memory Stick inserted, launch the app from the Memory Stick to
+   access it. Use **L/R** to switch between accessible storage devices.
+
+## Alphabetical order
+
+1. Pick one group or **All groups**. Press **Cross** to preview the new order.
+   Use the D-pad to scroll. Left and Right move a page at a time.
+2. Press **Cross** again and confirm. Circle backs out of the preview or
+   cancels the confirmation.
+3. Press **Select**, then **X** to exit to the Game menu. If it still
+   displays the cached order, use **Restart VSH** or restart the PSP.
+
+## Manual order
+
+1. Highlight a group with at least two titles and press **X** to open it.
+   Press **Square** for **Manual** to see the group's current order.
+2. Highlight a title and press **X** to pick it up. Move it with **Up/Down**
+   and press **X** to place it. **Circle** cancels a move in progress.
+3. Press **Square** and confirm with **X** to save. **Select** opens the
+   exit confirmation. Press **X** to exit or **Circle** to cancel.
+   The popup flags any unsaved manual changes.
+
+From the group list, **Triangle** undoes the most recent sort for the selected
+storage device. If a sort was interrupted, Triangle restores the saved
+timestamps before you can apply another sort. Press **Right** to rescan
+storage and **Start** to open About.
+
+## Game Categories Lite
+
+The app scans the top level and one category level under `PSP/GAME` and
+`ISO`. It sorts within each category, including matching category names
+across both folders, and sorts uncategorized entries as a group. It leaves
+category folder names, category order, and plugin settings as they are.
+
+**Square** cycles through **Auto**, **CAT_ folders**, and **Any folders**.
+Auto follows the saved Game Categories Lite prefix setting when available.
+Use **CAT_ folders** when your plugin requires that prefix and **Any folders**
+when it accepts plain folder names. The preview can include entries the XMB
+hides through its plugin filters or uncategorized setting.
+
+## File formats and timestamps
+
+- Homebrew and PS1 entries installed as PBP folders, plus PSP disc images
+  in ISO, CSO (including v2), ZSO, DAX, and JSO formats. A disc image must
+  already be supported by your custom firmware for it to appear in the XMB.
+  LZO-compressed JSO images use their file names for sorting.
+- The app updates the creation and modification timestamps of game folders
+  and disc image files. It keeps file contents, paths, and saves intact.
+  The undo data is saved under `PSP/MENUAZ` on the storage device being sorted.
+- The preview font covers Latin, Greek, and Cyrillic text. Other characters
+  can appear as question marks in the app. It still uses their encoded
+  titles to determine the order.
+- PPSSPP can run the app and preview a catalog. Its timestamp write API is
+  a stub, so use a PSP to apply and verify the Game menu order.
+
+## Build from source
+
+Run `make` from the repository root or the release ZIP's `source` directory
+with the PSPDEV toolchain on your `PATH`. PSPDEV's zlib and LZ4 packages are
+linked into the EBOOT.
+The generated font and icon are included. To regenerate them, run
+`python3 tools/make_art.py` with Pillow and DejaVu Sans installed. See
+`assets/DejaVu-LICENSE.txt` for the font license.
