@@ -31,7 +31,7 @@ bool component_ok(const char *name, size_t length)
     return true;
 }
 
-static int find_boot(const char *directory, char *path)
+int game_folder_boot(const char *directory, char path[MENU_PATH])
 {
     for (unsigned i = 0; i < sizeof(boot_files) / sizeof(*boot_files); ++i) {
         int length = snprintf(path, MENU_PATH, "%s/%s", directory, boot_files[i]);
@@ -141,7 +141,7 @@ static int scan_directory(Scan *scan, const char *base, const char *category, bo
         bool directory = FIO_S_ISDIR(entry.d_stat.st_mode);
         if (images && FIO_S_ISREG(entry.d_stat.st_mode) && image_name(name)) {
             status = add_item(scan, path, name, category, NULL, true);
-        } else if (!images && directory && (status = find_boot(path, boot)) != 0) {
+        } else if (!images && directory && (status = game_folder_boot(path, boot)) != 0) {
             if (status > 0)
                 status = add_item(scan, path, name, category, boot, false);
         } else if (directory && !*category && category_folder(name, scan->catalog->cat_prefix)) {

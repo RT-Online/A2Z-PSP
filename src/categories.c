@@ -188,7 +188,13 @@ static const char *strip_cat(const char *name)
     return strncasecmp(name, "CAT_", 4) == 0 ? name + 4 : name;
 }
 
-static int scan_names(const char *device, const char *name, bool cat_prefix,
+const char *category_title_part(const char *folder)
+{
+    const char *name = strip_cat(folder);
+    return number_prefix(name) >= 0 ? name + 2 : name;
+}
+
+static int scan_names(const char *device, const char *name, const char *previous, bool cat_prefix,
                      bool *numbered, bool used[CATEGORY_NUMBERS])
 {
     for (unsigned root = 0; root < 2; ++root) {
@@ -212,7 +218,8 @@ static int scan_names(const char *device, const char *name, bool cat_prefix,
                 if (!cat_prefix || display != entry.d_name)
                     *numbered = true;
             }
-            if (category_folder(entry.d_name, cat_prefix) &&
+            if ((!previous || strcmp(previous, entry.d_name)) &&
+                category_folder(entry.d_name, cat_prefix) &&
                 (!strcasecmp(display, name) || (number >= 0 && !strcasecmp(display + 2, name)))) {
                 status = MENU_CATEGORY_EXISTS;
                 break;
@@ -226,9 +233,10 @@ static int scan_names(const char *device, const char *name, bool cat_prefix,
 }
 
 int category_plan(const char *device, const CategorySettings *settings,
-                  const char *name, NewCategory *category)
+                  const char *name, const char *previous, CategoryName *category)
 {
-    if (!device || !settings->detected)
+    if (!device || !settings->detected ||
+        (previous && !category_folder(previous, settings->cat_prefix)))
         return MENU_CATEGORY_TARGET;
     if (strlen(name) > CATEGORY_NAME_MAX)
         return MENU_CATEGORY_NAME;
@@ -245,15 +253,22 @@ int category_plan(const char *device, const CategorySettings *settings,
 
     bool used[CATEGORY_NUMBERS] = {0};
     bool numbered = settings->numbered || explicitly_numbered;
-    int status = scan_names(device, title, settings->cat_prefix, &numbered, used);
+    int status = scan_names(device, title, previous, settings->cat_prefix, &numbered, used);
     if (status < 0)
         return status;
 
-    const char *prefix = settings->cat_prefix ? "CAT_" : "";
+    int number = previous ? number_prefix(strip_cat(previous)) : -1;
+    if (previous)
+        numbered = explicitly_numbered || number_prefix(title) >= 0;
+    char prefix[5] = "";
+    if (previous && strip_cat(previous) != previous)
+        memcpy(prefix, previous, 4);
+    else if (settings->cat_prefix)
+        strcpy(prefix, "CAT_");
     char digits[3] = "";
-    if (numbered) {
+    if (number < 0 && numbered) {
         /* Append to the existing order. Reuse a gap if it already reaches 99. */
-        int number = CATEGORY_NUMBERS - 1;
+        number = CATEGORY_NUMBERS - 1;
         while (number >= 0 && !used[number])
             --number;
         number = (number + 1) % CATEGORY_NUMBERS;
@@ -264,6 +279,8 @@ int category_plan(const char *device, const CategorySettings *settings,
         }
         if (checked == CATEGORY_NUMBERS)
             return MENU_CATEGORY_NUMBERS;
+    }
+    if (number >= 0) {
         digits[0] = '0' + number / 10;
         digits[1] = '0' + number % 10;
     }
@@ -271,6 +288,8 @@ int category_plan(const char *device, const CategorySettings *settings,
     snprintf(category->folder, sizeof(category->folder), "%s%s%s", prefix, digits, title);
     if (!category_folder(category->folder, settings->cat_prefix))
         return MENU_CATEGORY_NAME;
+    if (previous && !strcmp(previous, category->folder))
+        return MENU_CATEGORY_UNCHANGED;
     if (settings->folder_mode && strlen(category->folder) >= FOLDER_PATH_LIMIT)
         return MENU_CATEGORY_PATH;
     strcpy(category->requested, name);
@@ -306,10 +325,10 @@ static int create_game_root(const char *device)
 }
 
 int category_create(const char *device, const CategorySettings *settings,
-                    const NewCategory *category)
+                    const CategoryName *category)
 {
-    NewCategory current;
-    int status = category_plan(device, settings, category->requested, &current);
+    CategoryName current;
+    int status = category_plan(device, settings, category->requested, NULL, &current);
     if (status < 0)
         return status;
     if (strcmp(current.folder, category->folder) != 0)
@@ -323,11 +342,191 @@ int category_create(const char *device, const CategorySettings *settings,
     return sceIoMkdir(path, 0777);
 }
 
-static int move_destination(const char *parent, const MenuGroup *target, const MenuItem *item,
-                            bool folder_mode, char path[MENU_PATH])
+static int group_path(const char *device, unsigned kind, const char *folder, char path[MENU_PATH])
+{
+    char root[32];
+    snprintf(root, sizeof(root), "%s%s", device, game_roots[kind]);
+    if (!*folder) {
+        strcpy(path, root);
+        return directory_status(path);
+    }
+
+    snprintf(path, MENU_PATH, "%s/%s", root, folder);
+    SceUID fd = sceIoDopen(root);
+    if (fd < 0)
+        return fd == MENU_NO_FILE ? 0 : fd;
+
+    /* Categories Lite pairs exact folder names, even on case-insensitive FAT. */
+    SceIoDirent entry = {0};
+    int status, found = 0;
+    while ((status = sceIoDread(fd, &entry)) > 0) {
+        entry.d_name[sizeof(entry.d_name) - 1] = '\0';
+        if (!strcmp(entry.d_name, folder)) {
+            found = FIO_S_ISDIR(entry.d_stat.st_mode) ? 1 : MENU_CATEGORY_EXISTS;
+            break;
+        }
+        if (!strcasecmp(entry.d_name, folder))
+            found = MENU_CATEGORY_EXISTS;
+    }
+    sceIoDclose(fd);
+    if (status < 0)
+        return status;
+    if (found > 0 && kind == 0) {
+        char boot[MENU_PATH];
+        status = game_folder_boot(path, boot);
+        if (status)
+            return status < 0 ? status : MENU_CATEGORY_EXISTS;
+    }
+    return found;
+}
+
+static int read_group(const char *device, const CategorySettings *settings, const char *folder,
+                      char paths[2][MENU_PATH], bool present[2])
+{
+    if (!device || !settings->detected || !category_folder(folder, settings->cat_prefix) ||
+        !fat_name(folder))
+        return MENU_CATEGORY_TARGET;
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        int status = group_path(device, kind, folder, paths[kind]);
+        if (status < 0 && status != MENU_CATEGORY_EXISTS)
+            return status;
+        present[kind] = status > 0;
+    }
+    return present[0] || present[1] ? 0 : MENU_CATEGORY_TARGET;
+}
+
+static int check_group_contents(const char *path, size_t new_name_length)
+{
+    SceUID fd = sceIoDopen(path);
+    if (fd < 0)
+        return fd;
+    SceIoDirent entry = {0};
+    int status;
+    while ((status = sceIoDread(fd, &entry)) > 0) {
+        entry.d_name[sizeof(entry.d_name) - 1] = '\0';
+        if (!strcmp(entry.d_name, ".") || !strcmp(entry.d_name, ".."))
+            continue;
+        if (!new_name_length) {
+            status = MENU_CATEGORY_NOT_EMPTY;
+            break;
+        }
+        if (FIO_S_ISDIR(entry.d_stat.st_mode) &&
+            new_name_length + strlen(entry.d_name) > FOLDER_PATH_LIMIT) {
+            status = MENU_CATEGORY_PATH;
+            break;
+        }
+    }
+    sceIoDclose(fd);
+    return status;
+}
+
+static int rename_folder(const char *from, const char *to)
+{
+    if (strcasecmp(from, to))
+        return sceIoRename(from, to);
+
+    /* A case-only rename needs an intermediate name on FAT. */
+    char temporary[MENU_PATH];
+    int parent = (int)(strrchr(from, '/') - from);
+    SceIoStat stat;
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+        snprintf(temporary, sizeof(temporary), "%.*s/CAT_A2Z rename %02u", parent, from, attempt);
+        int status = sceIoGetstat(temporary, &stat);
+        if (status >= 0)
+            continue;
+        if (status != MENU_NO_FILE)
+            return status;
+        status = sceIoRename(from, temporary);
+        if (status < 0)
+            return status;
+        status = sceIoRename(temporary, to);
+        if (status < 0 && sceIoRename(temporary, from) < 0)
+            return MENU_CATEGORY_ROLLBACK;
+        return status;
+    }
+    return MENU_CATEGORY_EXISTS;
+}
+
+int category_rename(const char *device, const CategorySettings *settings,
+                    const char *previous, const CategoryName *category)
+{
+    char from[2][MENU_PATH], to[2][MENU_PATH];
+    bool present[2];
+    int status = read_group(device, settings, previous, from, present);
+    if (status < 0)
+        return status;
+
+    CategoryName current;
+    status = category_plan(device, settings, category->requested, previous, &current);
+    if (status < 0)
+        return status;
+    if (strcmp(current.folder, category->folder))
+        return MENU_CATEGORY_CHANGED;
+
+    bool case_only = !strcasecmp(previous, current.folder);
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        status = group_path(device, kind, current.folder, to[kind]);
+        if (status > 0)
+            return MENU_CATEGORY_EXISTS;
+        if (status < 0 && !(case_only && present[kind] && status == MENU_CATEGORY_EXISTS))
+            return status;
+    }
+    if (settings->folder_mode && present[0]) {
+        status = check_group_contents(from[0], strlen(current.folder));
+        if (status < 0)
+            return status;
+    }
+
+    if (present[0]) {
+        status = rename_folder(from[0], to[0]);
+        if (status < 0)
+            return status;
+    }
+    if (present[1]) {
+        status = rename_folder(from[1], to[1]);
+        if (status < 0 && present[0] && rename_folder(to[0], from[0]) < 0)
+            return MENU_CATEGORY_ROLLBACK;
+        return status;
+    }
+    return 0;
+}
+
+int category_delete(const char *device, const CategorySettings *settings, const char *folder)
+{
+    char paths[2][MENU_PATH];
+    bool present[2];
+    int status = read_group(device, settings, folder, paths, present);
+    if (status < 0)
+        return status;
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        if (!present[kind])
+            continue;
+        status = check_group_contents(paths[kind], 0);
+        if (status < 0)
+            return status;
+    }
+
+    if (present[0]) {
+        status = sceIoRmdir(paths[0]);
+        if (status < 0)
+            return status;
+    }
+    if (present[1]) {
+        status = sceIoRmdir(paths[1]);
+        if (status < 0 && present[0] && ensure_directory(paths[0]) < 0)
+            return MENU_CATEGORY_ROLLBACK;
+        return status;
+    }
+    return 0;
+}
+
+static int move_destination(const char *parent, const char *destination, const MenuGroup *source,
+                            const MenuGroup *target, const MenuItem *item, bool folder_mode,
+                            char path[MENU_PATH])
 {
     size_t base = strlen(parent);
-    if (strncmp(item->path, parent, base) != 0 || item->path[base] != '/' || *item->category)
+    if (strncmp(item->path, parent, base) || item->path[base] != '/' ||
+        strcmp(item->category, source->folder))
         return MENU_CATEGORY_CHANGED;
     const char *name = item->path + base + 1;
     if (!component_ok(name, strlen(name)) || (item->image && !image_name(name)))
@@ -335,7 +534,7 @@ static int move_destination(const char *parent, const MenuGroup *target, const M
     if (folder_mode && !item->image && strlen(target->folder) + strlen(name) > FOLDER_PATH_LIMIT)
         return MENU_CATEGORY_PATH;
 
-    int length = snprintf(path, MENU_PATH, "%s/%s/%s", parent, target->folder, name);
+    int length = snprintf(path, MENU_PATH, "%s/%s", destination, name);
     if (length < 0 || length >= MENU_PATH)
         return MENU_CATEGORY_PATH;
     SceIoStat stat;
@@ -351,15 +550,20 @@ static int move_destination(const char *parent, const MenuGroup *target, const M
 }
 
 static bool folder_limit_reached(const StorageVolume *volume, const Catalog *catalog,
-                                 const MenuGroup *target, bool keeps_uncategorized)
+                                 const MenuGroup *source, const MenuGroup *target, unsigned moved)
 {
-    if (!catalog->categories.folder_mode || target->count)
+    bool show_uncategorized = catalog->categories.uncategorized & (1u << volume->id);
+    if (!catalog->categories.folder_mode || target->count ||
+        (!*target->folder && !show_uncategorized))
         return false;
-    unsigned visible = keeps_uncategorized &&
-                       (catalog->categories.uncategorized & (1u << volume->id));
-    for (unsigned i = 0; i < catalog->group_count; ++i)
-        if (*catalog->groups[i].folder && catalog->groups[i].count)
+    unsigned visible = 0;
+    for (unsigned i = 0; i < catalog->group_count; ++i) {
+        const MenuGroup *group = &catalog->groups[i];
+        if (group == source && moved == group->count)
+            continue;
+        if (group->count && (*group->folder || show_uncategorized))
             ++visible;
+    }
     return visible >= XMB_FOLDER_LIMIT;
 }
 
@@ -372,51 +576,55 @@ static int move_entry(const StorageVolume *volume, const char *source, const cha
 }
 
 CategoryMoveResult category_move(const StorageVolume *volume, const Catalog *catalog,
-                                 const bool *selected, const MenuGroup *target)
+                                 const MenuGroup *source, const bool *selected,
+                                 const MenuGroup *target)
 {
-    if (!volume->device || !catalog->categories.detected || !catalog->group_count ||
-        *catalog->groups[0].folder || !category_folder(target->folder, catalog->categories.cat_prefix) ||
-        !fat_name(target->folder))
+    bool prefixed = catalog->categories.cat_prefix;
+    if (!volume->device || !catalog->categories.detected ||
+        !strcasecmp(source->folder, target->folder) ||
+        (*source->folder && !category_folder(source->folder, prefixed)) ||
+        (*target->folder && (!category_folder(target->folder, prefixed) || !fat_name(target->folder))))
         return (CategoryMoveResult){ .error = MENU_CATEGORY_TARGET };
 
-    const MenuGroup *uncategorized = &catalog->groups[0];
-    char base[2][32], folders[2][MENU_PATH];
-    int exists[2];
+    char from[2][MENU_PATH], to[2][MENU_PATH];
+    int source_exists[2], target_exists[2];
     for (unsigned kind = 0; kind < 2; ++kind) {
-        snprintf(base[kind], sizeof(base[kind]), "%s%s", volume->device, game_roots[kind]);
-        snprintf(folders[kind], sizeof(folders[kind]), "%s/%s", base[kind], target->folder);
-        exists[kind] = directory_status(folders[kind]);
+        source_exists[kind] = group_path(volume->device, kind, source->folder, from[kind]);
+        target_exists[kind] = group_path(volume->device, kind, target->folder, to[kind]);
     }
-    if (exists[0] <= 0 && exists[1] <= 0)
+    if (target_exists[0] <= 0 && target_exists[1] <= 0)
         return (CategoryMoveResult){ .error = MENU_CATEGORY_TARGET };
 
     CategoryMoveResult result = {0};
     unsigned count = 0;
     char path[MENU_PATH];
-    for (unsigned row = 0; row < uncategorized->count; ++row) {
+    for (unsigned row = 0; row < source->count; ++row) {
         if (!selected[row])
             continue;
-        const MenuItem *item = &catalog->items[uncategorized->first + row];
-        int status = exists[item->image];
+        const MenuItem *item = &catalog->items[source->first + row];
+        unsigned kind = item->image;
+        int status = source_exists[kind] > 0 ? target_exists[kind] : MENU_CATEGORY_CHANGED;
         if (status >= 0)
-            status = move_destination(base[item->image], target, item, catalog->categories.folder_mode, path);
+            status = move_destination(from[kind], to[kind], source, target, item,
+                                      catalog->categories.folder_mode, path);
         if (status < 0)
             return (CategoryMoveResult){ .error = status, .item = item };
         ++count;
     }
-    if (count && folder_limit_reached(volume, catalog, target, count < uncategorized->count))
+    if (count && folder_limit_reached(volume, catalog, source, target, count))
         return (CategoryMoveResult){ .error = MENU_CATEGORY_COUNT };
 
-    for (unsigned row = 0; row < uncategorized->count; ++row) {
+    for (unsigned row = 0; row < source->count; ++row) {
         if (!selected[row])
             continue;
-        const MenuItem *item = &catalog->items[uncategorized->first + row];
+        const MenuItem *item = &catalog->items[source->first + row];
         unsigned kind = item->image;
-        int status = move_destination(base[kind], target, item, catalog->categories.folder_mode, path);
-        if (status >= 0 && !exists[kind]) {
-            status = ensure_directory(folders[kind]);
+        int status = move_destination(from[kind], to[kind], source, target, item,
+                                      catalog->categories.folder_mode, path);
+        if (status >= 0 && !target_exists[kind]) {
+            status = sceIoMkdir(to[kind], 0777);
             if (status >= 0)
-                exists[kind] = 1;
+                target_exists[kind] = 1;
         }
         if (status >= 0)
             status = move_entry(volume, item->path, path);

@@ -51,6 +51,7 @@ typedef struct {
 typedef void (*MenuProgress)(const char *phase, unsigned done, unsigned total);
 
 bool component_ok(const char *name, size_t length);
+int game_folder_boot(const char *directory, char path[MENU_PATH]);
 int catalog_scan(Catalog *catalog, const char *device, PrefixMode mode, MenuProgress progress);
 void catalog_clear(Catalog *catalog);
 

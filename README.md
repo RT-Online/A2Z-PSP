@@ -1,4 +1,4 @@
-# A2Z PSP 0.4.0
+# A2Z PSP 0.5.0
 
 A2Z PSP applies alphabetical or manual order to the Game menu on a PSP with
 custom firmware. Alphabetical order uses the title stored in each game or app,
@@ -68,15 +68,21 @@ Use **CAT_ folders** when your plugin requires that prefix and **Any folders**
 when it accepts plain folder names. The preview can include entries the XMB
 hides through its plugin filters or uncategorized setting.
 
-### Create groups and move titles
+### Manage groups and move titles
 
 1. With Categories Lite detected, press **Left** from the group list to
    open **New group**. Use the D-pad and **X** to type the group's name,
    then press **Start** to preview the folder name and **X** to create it.
-2. Open **Uncategorized** with **X** and press **Triangle** for **Move titles**.
-   Mark one or more titles with **X**, then press **Square** to choose the
-   destination group. Press **X** to choose it and again to confirm the move.
-3. Exit to the Game menu. Choose **Restart VSH** if the menu still shows the
+2. Open a group with **X** and press **Triangle** for **Manage group**.
+   Choose **Rename group** to edit its name. The category keeps its number
+   and A2Z PSP renames its matching folders in both locations.
+   Choose **Delete empty group** to remove it after moving its titles out.
+   Both folders must be empty, including any extra files or subfolders.
+3. Choose **Move titles** under **Manage group**. From **Uncategorized**,
+   pressing **Triangle** opens the move picker directly. Mark titles with
+   **X**, press **Square** to list destinations, then press **X** to choose
+   a group and again to confirm. Titles can also move back to **Uncategorized**.
+4. Exit to the Game menu. Choose **Restart VSH** if the menu still shows the
    old group list. Empty groups appear in A2Z PSP and show up in the Game
    menu after they contain a title.
 
@@ -101,8 +107,9 @@ limits apply when adding titles.
 - The preview font covers Latin, Greek, and Cyrillic text. Other characters
   can appear as question marks in the app. It still uses their encoded
   titles to determine the order.
-- PPSSPP can run the app, preview a catalog, and create groups. Use a PSP
-  to apply timestamp changes, move titles, and verify the Game menu.
+- PPSSPP can run the app and preview a catalog. Moving titles requires
+  support for the PSP FAT move command, which is absent in PPSSPP 1.20.4.
+  Use a PSP to apply timestamp changes and verify the Game menu.
 
 ## Build from source
 
