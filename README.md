@@ -1,4 +1,4 @@
-# A2Z PSP 0.5.0
+# A2Z PSP 0.6.0
 
 A2Z PSP applies alphabetical or manual order to the Game menu on a PSP with
 custom firmware. Alphabetical order uses the title stored in each game or app,
@@ -18,11 +18,26 @@ Developed by **Reto** at **RefurbedTech**. [GitHub repository](https://github.co
    `ef0:/PSP/GAME/CAT_Utilities/MENUAZ/EBOOT.PBP`.
 3. Disconnect USB and launch **A2Z PSP** from the Game menu.
 
+## Group list controls
+
+| Control | Action |
+| --- | --- |
+| **D-pad** | Up/Down highlights a group. Left/Right jumps a page. |
+| **X** | Preview the highlighted group or **All groups**. |
+| **Square** | Open **Manual** for a group with at least two titles. |
+| **Triangle** | Manage the highlighted category or move titles from **Uncategorized**. |
+| **Start** | Open the app menu. |
+| **L/R** | Switch between available storage devices. |
+| **Select** | Open the exit confirmation from any screen. |
+
+**Circle** goes back or cancels. The **Start** menu contains **New group**,
+**Rescan storage**, **Category folders**, and **About**. **Undo last sort** or
+**Recover sort** appears when the active drive has a saved or interrupted sort.
+
 ## PSP Go storage
 
 For both drives, install A2Z PSP on the Memory Stick and launch it from
-**Game → Memory Stick**. Use **L/R** on the group list to switch between the
-card and System Storage.
+**Game → Memory Stick**.
 
 Launching from **Game → System Storage** can make the PSP use internal
 storage for the `ms0:` path too. A2Z PSP then shows **Card redirected** and
@@ -42,18 +57,16 @@ On ARK, you can also launch the internal copy from **Custom Launcher** with
 
 ## Manual order
 
-1. Highlight a group with at least two titles and press **X** to open it.
-   Press **Square** for **Manual** to see the group's current order.
+1. Highlight a group with at least two titles and press **Square** for
+   **Manual**. The shortcut also works from the group's preview.
 2. Highlight a title and press **X** to pick it up. Move it with **Up/Down**
    and press **X** to place it. **Circle** cancels a move in progress.
 3. Press **Square** and confirm with **X** to save. **Select** opens the
    exit confirmation. Press **X** to exit or **Circle** to cancel.
    The popup flags any unsaved manual changes.
 
-From the group list, **Triangle** undoes the most recent sort for the selected
-storage device. If a sort was interrupted, Triangle restores the saved
-timestamps before you can apply another sort. Press **Right** to rescan
-storage and **Start** to open About.
+If a sort was interrupted, use **Start → Recover sort** to restore the saved
+timestamps before you apply another sort.
 
 ## Game Categories Lite
 
@@ -62,18 +75,19 @@ The app scans the top level and one category level under `PSP/GAME` and
 across both folders, and sorts uncategorized entries as a group. It leaves
 category folder names, category order, and plugin settings as they are.
 
-**Square** cycles through **Auto**, **CAT_ folders**, and **Any folders**.
-Auto follows the saved Game Categories Lite prefix setting when available.
-Use **CAT_ folders** when your plugin requires that prefix and **Any folders**
-when it accepts plain folder names. The preview can include entries the XMB
-hides through its plugin filters or uncategorized setting.
+Use **Start → Category folders** to choose which folder names qualify as
+groups in A2Z PSP. **Auto** follows the saved Game Categories Lite prefix
+setting when available. **CAT_ folders** recognizes the `CAT_` prefix and
+**Any folders** also recognizes plain folder names. The preview can include
+entries the XMB hides through its plugin filters or uncategorized setting.
 
 ### Manage groups and move titles
 
-1. With Categories Lite detected, press **Left** from the group list to
-   open **New group**. Use the D-pad and **X** to type the group's name,
+1. With Categories Lite detected, choose **Start → New group** from the
+   group list. Use the D-pad and **X** to type the group's name,
    then press **Start** to preview the folder name and **X** to create it.
-2. Open a group with **X** and press **Triangle** for **Manage group**.
+2. Highlight a category and press **Triangle** for **Manage group**.
+   The shortcut also works from the category's preview.
    Choose **Rename group** to edit its name. The category keeps its number
    and A2Z PSP renames its matching folders in both locations.
    Choose **Delete empty group** to remove it after moving its titles out.
