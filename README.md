@@ -1,4 +1,4 @@
-# A2Z PSP 0.3.0
+# A2Z PSP 0.3.1
 
 A2Z PSP applies alphabetical or manual order to the Game menu on a PSP with
 custom firmware. Alphabetical order uses the title stored in each game or app,
@@ -16,9 +16,20 @@ Developed by **Reto** at **RefurbedTech**. [GitHub repository](https://github.co
 2. If Game Categories Lite hides uncategorized apps, put the `MENUAZ` folder
    inside an existing visible category. For example,
    `ef0:/PSP/GAME/CAT_Utilities/MENUAZ/EBOOT.PBP`.
-3. Disconnect USB and launch **A2Z PSP** from the Game menu. On a PSP Go
-   with a Memory Stick inserted, launch the app from the Memory Stick to
-   access it. Use **L/R** to switch between accessible storage devices.
+3. Disconnect USB and launch **A2Z PSP** from the Game menu.
+
+## PSP Go storage
+
+For both drives, install A2Z PSP on the Memory Stick and launch it from
+**Game → Memory Stick**. Use **L/R** on the group list to switch between the
+card and System Storage.
+
+Launching from **Game → System Storage** can make the PSP use internal
+storage for the `ms0:` path too. A2Z PSP then shows **Card redirected** and
+lists System Storage. **L/R** opens card-access help. [ARK launch behavior](https://github.com/PSP-Archive/ARK-4/blob/main/CHANGELOG.md#version-42065-2023-10-08)
+
+On ARK, you can also launch the internal copy from **Custom Launcher** with
+**Menu Settings → Redirect ms0 to ef0** set to **Off**. [ARK launcher settings](https://github.com/PSP-Arkfive/ARK-5/wiki/Custom-Launcher#menu-settings)
 
 ## Alphabetical order
 

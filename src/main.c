@@ -1,6 +1,7 @@
 #include "catalog.h"
 #include "order.h"
 #include "screen.h"
+#include "storage.h"
 
 #include <pspctrl.h>
 #include <pspdisplay.h>
@@ -37,10 +38,11 @@ typedef struct {
     int picked;
 } ManualOrder;
 
-static const char *const devices[] = { "ms0:", "ef0:" };
 static const char *const storage_names[] = { "Memory Stick", "System Storage" };
-static bool available[2];
-static unsigned drive;
+static Storage storage;
+static StorageId drive;
+static bool internal_launch;
+static int redirection;
 static Catalog catalog;
 static PrefixMode prefix_mode;
 static View view;
@@ -85,11 +87,11 @@ static void draw_header(void)
     screen_rect(31, 29, 8, 2, INK);
     screen_rect(33, 31, 4, 2, INK);
     screen_text(54, 9, 330, WHITE, "A2Z PSP", true);
-    label_right(465, 15, 68, MUTED, "v0.3.0");
+    label_right(465, 15, 68, MUTED, "v0.3.1");
 
     int x = 14;
     for (unsigned i = 0; i < 2; ++i) {
-        if (!available[i])
+        if (!storage.volumes[i].device)
             continue;
         int width = screen_text_width(storage_names[i], false) + 22;
         screen_rect(x, 47, width, 23, i == drive ? SELECTED : PANEL);
@@ -98,6 +100,8 @@ static void draw_header(void)
         label(x + 11, 49, width - 16, i == drive ? WHITE : MUTED, storage_names[i]);
         x += width + 7;
     }
+    if (storage.card_redirected)
+        label(x + 3, 49, 152, AMBER, "Card redirected");
 
     const char *status;
     if (prefix_mode == PREFIX_AUTO)
@@ -278,8 +282,10 @@ static void draw_footer(void)
     } else {
         button(15, 235, "X", "Preview");
         button(113, 235, "□", "Prefix");
-        if (available[0] && available[1])
+        if (storage.volumes[MEMORY_STICK].device && storage.volumes[SYSTEM_STORAGE].device)
             button(208, 235, "L/R", "Storage");
+        else if (storage.card_redirected)
+            button(208, 235, "L/R", "Card help");
         if (pending > 0 || undo > 0)
             button(338, 235, "△", pending > 0 ? "Recover" : "Undo");
         button(15, 254, "Select", "Exit");
@@ -396,20 +402,21 @@ static void notice(const char *heading, const char *a, const char *b, const char
 
 static void update_backups(void)
 {
-    pending = backup_status(devices[drive], true);
-    undo = backup_status(devices[drive], false);
+    const char *device = storage.volumes[drive].device;
+    pending = backup_status(device, true);
+    undo = backup_status(device, false);
 }
 
 static void rescan(void)
 {
     selection = group_top = preview_top = 0;
     view = GROUPS;
-    for (unsigned i = 0; i < 2; ++i)
-        available[i] = device_present(devices[i]);
-    if (!available[drive] && available[drive ^ 1])
-        drive ^= 1;
+    storage = storage_probe(internal_launch, redirection);
+    StorageId other = drive == MEMORY_STICK ? SYSTEM_STORAGE : MEMORY_STICK;
+    if (!storage.volumes[drive].device && storage.volumes[other].device)
+        drive = other;
     progress("Scanning storage", 0, 0);
-    int status = catalog_scan(&catalog, devices[drive], prefix_mode, progress);
+    int status = catalog_scan(&catalog, storage.volumes[drive].device, prefix_mode, progress);
     update_backups();
     if (status < 0) {
         char error[32];
@@ -436,12 +443,12 @@ static const char *order_error(int status, char message[64])
 
 static void finish_action(Dialog action)
 {
-    const char *device = devices[drive];
+    const StorageVolume *volume = &storage.volumes[drive];
     bool manual_sort = action == APPLY && view == MANUAL;
     dialog = CLOSED;
     OrderResult result = action == APPLY ?
-        order_apply(device, &catalog, (int)selection - 1, manual_sort ? manual.rows : NULL, progress) :
-        order_restore(device, action == RECOVER, progress);
+        order_apply(volume, &catalog, (int)selection - 1, manual_sort ? manual.rows : NULL, progress) :
+        order_restore(volume, action == RECOVER, progress);
     update_backups();
     if (manual_sort && !result.error)
         memcpy(manual.saved, manual.rows, selected_group()->count * sizeof(*manual.rows));
@@ -639,9 +646,15 @@ static void handle_input(unsigned buttons)
         move_group(-1);
     else if (buttons & PSP_CTRL_DOWN)
         move_group(1);
-    else if ((buttons & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) && available[drive ^ 1]) {
-        drive ^= 1;
-        rescan();
+    else if (buttons & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
+        StorageId other = drive == MEMORY_STICK ? SYSTEM_STORAGE : MEMORY_STICK;
+        if (storage.volumes[other].device) {
+            drive = other;
+            rescan();
+        } else if (storage.card_redirected) {
+            notice("Memory Stick unavailable", "This launch redirects the card to System Storage.",
+                   "Install A2Z PSP on the card and launch it", "from Game > Memory Stick.");
+        }
     } else if (buttons & PSP_CTRL_CROSS) {
         if (catalog.count) {
             view = PREVIEW;
@@ -694,8 +707,9 @@ int main(int argc, char **argv)
         return 1;
     }
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
-    if (argc > 0 && strncasecmp(argv[0], "ef0:", 4) == 0)
-        drive = 1;
+    internal_launch = argc > 0 && argv[0] && strncasecmp(argv[0], SYSTEM_DEVICE, 4) == 0;
+    redirection = storage_redirection();
+    drive = internal_launch ? SYSTEM_STORAGE : MEMORY_STICK;
     rescan();
     draw();
 

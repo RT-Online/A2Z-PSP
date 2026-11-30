@@ -2,6 +2,7 @@
 #define MENU_ORDER_H
 
 #include "catalog.h"
+#include "storage.h"
 
 #define MENU_BAD_BACKUP ((int)0x8a010001u)
 #define MENU_FILE_CHANGED ((int)0x8a010002u)
@@ -22,8 +23,8 @@ typedef struct {
 int backup_status(const char *device, bool pending);
 OrderResult order_read_group(const Catalog *catalog, const MenuGroup *group,
                              unsigned *rows, MenuProgress progress);
-OrderResult order_apply(const char *device, const Catalog *catalog, int group,
+OrderResult order_apply(const StorageVolume *volume, const Catalog *catalog, int group,
                         const unsigned *rows, MenuProgress progress);
-OrderResult order_restore(const char *device, bool pending, MenuProgress progress);
+OrderResult order_restore(const StorageVolume *volume, bool pending, MenuProgress progress);
 
 #endif

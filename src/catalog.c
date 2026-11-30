@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "metadata.h"
+#include "storage.h"
 #include "text.h"
 
 #include <pspiofilemgr.h>
@@ -29,17 +30,6 @@ bool component_ok(const char *name, size_t length)
     return true;
 }
 
-bool device_present(const char *device)
-{
-    char path[8];
-    snprintf(path, sizeof(path), "%s/", device);
-    SceUID fd = sceIoDopen(path);
-    if (fd < 0)
-        return false;
-    sceIoDclose(fd);
-    return true;
-}
-
 static bool config_at(const char *device, uint32_t config[5])
 {
     char path[48];
@@ -59,7 +49,7 @@ static bool config_at(const char *device, uint32_t config[5])
 static void category_options(Scan *scan, PrefixMode mode)
 {
     uint32_t config[5] = {0};
-    bool configured = config_at("ef0:", config) || config_at("ms0:", config);
+    bool configured = config_at(SYSTEM_DEVICE, config) || config_at(MEMORY_DEVICE, config);
     scan->numbered = configured && config[4];
     scan->catalog->cat_prefix = mode == PREFIX_CAT ||
                                  (mode == PREFIX_AUTO && configured && config[1]);

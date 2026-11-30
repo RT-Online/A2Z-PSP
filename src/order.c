@@ -226,18 +226,20 @@ static int present_file(const char *path)
 
 int backup_status(const char *device, bool pending)
 {
+    if (!device)
+        return MENU_NO_FILE;
     char path[64];
     journal_path(path, device, pending ? JOURNAL_PENDING : JOURNAL_UNDO);
     return present_file(path);
 }
 
-static int sync_device(const char *device)
+static int sync_device(const StorageVolume *volume)
 {
-    int status = sceIoSync(device, 0);
+    int status = sceIoSync(volume->device, 0);
     if (status >= 0)
         return 0;
     /* Some drivers expose their filesystem sync under the FAT device name. */
-    return sceIoSync(device[0] == 'e' ? "fatef0:" : "fatms0:", 0);
+    return sceIoSync(volume->fat_driver, 0);
 }
 
 static bool valid_change(const Change *change, const char *device)
@@ -289,7 +291,7 @@ static int write_all(SceUID fd, const void *source, unsigned size)
     return 0;
 }
 
-static int load_plan(const char *filename, const char *device, Plan *plan)
+static int load_plan(const char *filename, const char *device, const char *alternate, Plan *plan)
 {
     char path[64];
     journal_path(path, device, filename);
@@ -313,9 +315,15 @@ static int load_plan(const char *filename, const char *device, Plan *plan)
             status = plan->changes ? read_all(fd, plan->changes, bytes) : MENU_NO_MEMORY;
             if (status >= 0 && crc32(0, (const Bytef *)plan->changes, bytes) != header.crc)
                 status = MENU_BAD_BACKUP;
+            const char *recorded_device = device;
+            if (status >= 0 && alternate && strncmp(plan->changes[0].path, alternate, 4) == 0)
+                recorded_device = alternate;
             for (unsigned i = 0; status >= 0 && i < header.count; ++i) {
-                if (!valid_change(&plan->changes[i], device))
+                Change *change = &plan->changes[i];
+                if (!valid_change(change, recorded_device))
                     status = MENU_BAD_BACKUP;
+                else if (recorded_device != device)
+                    memcpy(change->path, device, 4);
             }
             if (status >= 0)
                 plan->count = header.count;
@@ -325,8 +333,9 @@ static int load_plan(const char *filename, const char *device, Plan *plan)
     return status;
 }
 
-static int save_pending(const char *device, const Plan *plan)
+static int save_pending(const StorageVolume *volume, const Plan *plan)
 {
+    const char *device = volume->device;
     char directory[48];
     snprintf(directory, sizeof(directory), "%s" JOURNAL_DIR, device);
     SceIoStat stat;
@@ -361,13 +370,13 @@ static int save_pending(const char *device, const Plan *plan)
         status = close_status;
     if (status >= 0) {
         Plan verification = {0};
-        status = load_plan(JOURNAL_TEMP, device, &verification);
+        status = load_plan(JOURNAL_TEMP, device, NULL, &verification);
         free(verification.changes);
     }
     if (status >= 0)
         status = sceIoRename(temporary, pending);
     if (status >= 0)
-        status = sync_device(device);
+        status = sync_device(volume);
     return status;
 }
 
@@ -427,18 +436,19 @@ static OrderResult write_dates(const Plan *plan, bool restore, MenuProgress prog
     return result;
 }
 
-static int finish_restore(const char *device, bool pending)
+static int finish_restore(const StorageVolume *volume, bool pending)
 {
-    int status = sync_device(device);
+    int status = sync_device(volume);
     if (status < 0)
         return status;
     char path[64];
-    journal_path(path, device, pending ? JOURNAL_PENDING : JOURNAL_UNDO);
+    journal_path(path, volume->device, pending ? JOURNAL_PENDING : JOURNAL_UNDO);
     return sceIoRemove(path);
 }
 
-static int commit_sort(const char *device)
+static int commit_sort(const StorageVolume *volume)
 {
+    const char *device = volume->device;
     char undo[64], pending[64];
     journal_path(undo, device, JOURNAL_UNDO);
     journal_path(pending, device, JOURNAL_PENDING);
@@ -446,13 +456,16 @@ static int commit_sort(const char *device)
     if (status >= 0 || status == MENU_NO_FILE)
         status = sceIoRename(pending, undo);
     if (status >= 0)
-        status = sync_device(device);
+        status = sync_device(volume);
     return status;
 }
 
-OrderResult order_apply(const char *device, const Catalog *catalog, int group,
+OrderResult order_apply(const StorageVolume *volume, const Catalog *catalog, int group,
                         const unsigned *rows, MenuProgress progress)
 {
+    const char *device = volume->device;
+    if (!device)
+        return (OrderResult){ .error = MENU_NO_FILE };
     if (group < -1 || group >= (int)catalog->group_count ||
         (rows && (group < 0 || catalog->groups[group].count > MENU_LIMIT ||
                   !valid_rows(rows, catalog->groups[group].count))))
@@ -466,17 +479,17 @@ OrderResult order_apply(const char *device, const Catalog *catalog, int group,
     OrderResult result = make_plan(&plan, catalog, group, rows, progress);
     if (!result.error && plan.count) {
         progress("Saving original dates", 0, 0);
-        result.error = save_pending(device, &plan);
+        result.error = save_pending(volume, &plan);
         if (!result.error) {
             result = write_dates(&plan, false, progress);
             if (!result.error)
-                result.error = sync_device(device);
+                result.error = sync_device(volume);
             if (result.error) {
                 OrderResult recovery = write_dates(&plan, true, progress);
-                result.rolled_back = !recovery.error && finish_restore(device, true) >= 0;
+                result.rolled_back = !recovery.error && finish_restore(volume, true) >= 0;
                 result.skipped = recovery.skipped;
             } else {
-                result.error = commit_sort(device);
+                result.error = commit_sort(volume);
             }
         }
     }
@@ -484,16 +497,23 @@ OrderResult order_apply(const char *device, const Catalog *catalog, int group,
     return result;
 }
 
-OrderResult order_restore(const char *device, bool pending, MenuProgress progress)
+OrderResult order_restore(const StorageVolume *volume, bool pending, MenuProgress progress)
 {
+    const char *device = volume->device;
+    if (!device)
+        return (OrderResult){ .error = MENU_NO_FILE };
+    /* System Storage may have an older journal written through its ms0: alias. */
+    const char *alternate = NULL;
+    if (volume->id == SYSTEM_STORAGE)
+        alternate = strcmp(device, SYSTEM_DEVICE) == 0 ? MEMORY_DEVICE : SYSTEM_DEVICE;
     Plan plan = {0};
     progress("Reading saved dates", 0, 0);
     OrderResult result = { .error = load_plan(pending ? JOURNAL_PENDING : JOURNAL_UNDO,
-                                              device, &plan) };
+                                              device, alternate, &plan) };
     if (!result.error) {
         result = write_dates(&plan, true, progress);
         if (!result.error)
-            result.error = finish_restore(device, pending);
+            result.error = finish_restore(volume, pending);
     }
     free(plan.changes);
     return result;

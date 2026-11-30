@@ -41,7 +41,6 @@ typedef struct {
 typedef void (*MenuProgress)(const char *phase, unsigned done, unsigned total);
 
 bool component_ok(const char *name, size_t length);
-bool device_present(const char *device);
 int catalog_scan(Catalog *catalog, const char *device, PrefixMode mode, MenuProgress progress);
 void catalog_clear(Catalog *catalog);
 

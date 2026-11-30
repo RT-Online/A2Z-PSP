@@ -1,5 +1,6 @@
 TARGET = a2zpsp
-OBJS = src/main.o src/screen.o src/catalog.o src/metadata.o src/order.o src/text.o
+OBJS = src/main.o src/screen.o src/catalog.o src/metadata.o src/order.o src/text.o \
+       src/storage.o src/storage_import.o
 
 CFLAGS = -O2 -std=gnu11 -Wall -Wextra -Wformat=2
 LIBS = -lpsppower -llz4 -lz
