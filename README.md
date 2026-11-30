@@ -1,4 +1,4 @@
-# A2Z PSP 0.3.1
+# A2Z PSP 0.4.0
 
 A2Z PSP applies alphabetical or manual order to the Game menu on a PSP with
 custom firmware. Alphabetical order uses the title stored in each game or app,
@@ -68,6 +68,27 @@ Use **CAT_ folders** when your plugin requires that prefix and **Any folders**
 when it accepts plain folder names. The preview can include entries the XMB
 hides through its plugin filters or uncategorized setting.
 
+### Create groups and move titles
+
+1. With Categories Lite detected, press **Left** from the group list to
+   open **New group**. Use the D-pad and **X** to type the group's name,
+   then press **Start** to preview the folder name and **X** to create it.
+2. Open **Uncategorized** with **X** and press **Triangle** for **Move titles**.
+   Mark one or more titles with **X**, then press **Square** to choose the
+   destination group. Press **X** to choose it and again to confirm the move.
+3. Exit to the Game menu. Choose **Restart VSH** if the menu still shows the
+   old group list. Empty groups appear in A2Z PSP and show up in the Game
+   menu after they contain a title.
+
+A2Z PSP follows the plugin's folder naming setting. When categories are
+numbered, it checks both `PSP/GAME` and `ISO` on the chosen drive and assigns
+an unused number from 00 through 99. A single group uses the same folder
+name in both locations. PSP disc images move within `ISO`, and homebrew and
+PS1 apps move as whole folders within `PSP/GAME`. An existing destination file
+or folder with the same name blocks the move.
+In Categories Lite's Folders mode, the eight-group and combined folder-name
+limits apply when adding titles.
+
 ## File formats and timestamps
 
 - Homebrew and PS1 entries installed as PBP folders, plus PSP disc images
@@ -80,8 +101,8 @@ hides through its plugin filters or uncategorized setting.
 - The preview font covers Latin, Greek, and Cyrillic text. Other characters
   can appear as question marks in the app. It still uses their encoded
   titles to determine the order.
-- PPSSPP can run the app and preview a catalog. Its timestamp write API is
-  a stub, so use a PSP to apply and verify the Game menu order.
+- PPSSPP can run the app, preview a catalog, and create groups. Use a PSP
+  to apply timestamp changes, move titles, and verify the Game menu.
 
 ## Build from source
 

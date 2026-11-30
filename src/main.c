@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "categories.h"
 #include "order.h"
 #include "screen.h"
 #include "storage.h"
@@ -11,11 +12,13 @@
 #include <string.h>
 #include <strings.h>
 
-PSP_MODULE_INFO("A2ZPSP", PSP_MODULE_USER, 0, 3);
+PSP_MODULE_INFO("A2ZPSP", PSP_MODULE_USER, 0, 4);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 PSP_HEAP_SIZE_KB(-1024);
 
 #define PAGE_ROWS 6
+#define KEY_COLUMNS 10
+#define KEY_ROWS 4
 #define BACKGROUND RGB(0x0e1728)
 #define HEADER RGB(0x132139)
 #define PANEL RGB(0x16253b)
@@ -27,8 +30,8 @@ PSP_HEAP_SIZE_KB(-1024);
 #define AMBER RGB(0xffce87)
 #define INK RGB(0x103137)
 
-typedef enum { GROUPS, PREVIEW, MANUAL, ABOUT } View;
-typedef enum { CLOSED, APPLY, UNDO, RECOVER, DISCARD, EXIT, NOTICE } Dialog;
+typedef enum { GROUPS, PREVIEW, MANUAL, ABOUT, NAME_GROUP, PICK_TITLES, PICK_GROUP } View;
+typedef enum { CLOSED, APPLY, UNDO, RECOVER, DISCARD, EXIT, NOTICE, CREATE_GROUP, MOVE_TITLES } Dialog;
 
 typedef struct {
     unsigned rows[MENU_LIMIT];
@@ -38,7 +41,13 @@ typedef struct {
     int picked;
 } ManualOrder;
 
+typedef struct {
+    unsigned cursor;
+    unsigned top;
+} ListPosition;
+
 static const char *const storage_names[] = { "Memory Stick", "System Storage" };
+static const char keyboard_keys[] = "1234567890" "qwertyuiop" "asdfghjkl-" "zxcvbnm_ +";
 static Storage storage;
 static StorageId drive;
 static bool internal_launch;
@@ -48,6 +57,20 @@ static PrefixMode prefix_mode;
 static View view;
 static Dialog dialog, dialog_before_exit;
 static ManualOrder manual;
+static const char *executable;
+static struct {
+    char text[CATEGORY_NAME_MAX + 1];
+    unsigned length;
+    unsigned key;
+    bool uppercase;
+} keyboard;
+static NewCategory new_category;
+static struct {
+    ListPosition titles;
+    ListPosition group;
+    bool selected[MENU_LIMIT];
+    unsigned count;
+} move;
 static unsigned selection, group_top, preview_top;
 static int pending, undo;
 static char notice_title[64];
@@ -87,7 +110,7 @@ static void draw_header(void)
     screen_rect(31, 29, 8, 2, INK);
     screen_rect(33, 31, 4, 2, INK);
     screen_text(54, 9, 330, WHITE, "A2Z PSP", true);
-    label_right(465, 15, 68, MUTED, "v0.3.1");
+    label_right(465, 15, 68, MUTED, "v0.4.0");
 
     int x = 14;
     for (unsigned i = 0; i < 2; ++i) {
@@ -114,6 +137,29 @@ static void draw_header(void)
 static const MenuGroup *selected_group(void)
 {
     return selection && selection <= catalog.group_count ? &catalog.groups[selection - 1] : NULL;
+}
+
+static bool uncategorized_selected(void)
+{
+    const MenuGroup *group = selected_group();
+    return group && !*group->folder;
+}
+
+static const MenuGroup *move_target(void)
+{
+    return &catalog.groups[move.group.cursor + 1];
+}
+
+static bool is_running_app(const MenuItem *item)
+{
+    if (!executable || item->image)
+        return false;
+    size_t length = strlen(item->path);
+    if (strlen(executable) <= length || executable[length] != '/')
+        return false;
+    bool same_device = strncasecmp(item->path, executable, 4) == 0 ||
+                       (storage.card_redirected && drive == SYSTEM_STORAGE);
+    return same_device && strncasecmp(item->path + 4, executable + 4, length - 4) == 0;
 }
 
 static bool manual_dirty(void)
@@ -169,6 +215,11 @@ static void draw_groups(void)
     }
     if (!group)
         group = &catalog.groups[0];
+    if (!group->count) {
+        label(210, 113, 248, WHITE, "This group is empty.");
+        label(210, 135, 248, MUTED, "Add titles from Uncategorized.");
+        return;
+    }
     for (unsigned i = 0; i < PAGE_ROWS && i < group->count; ++i) {
         const MenuItem *item = &catalog.items[group->first + i];
         label(210, 111 + 18 * i, 248, WHITE, item->title);
@@ -181,18 +232,18 @@ static unsigned preview_rows(void)
     return group ? group->count : catalog.count + catalog.group_count;
 }
 
-static void title_row(unsigned row, const MenuItem *item, bool selected, bool picked)
+static void title_row(unsigned row, const MenuItem *item, bool selected, const char *marker)
 {
     int y = 111 + row * 18;
     if (selected) {
         screen_rect(17, y, 446, 18, SELECTED);
-        screen_rect(17, y, 2, 18, picked ? AMBER : TEAL);
+        screen_rect(17, y, 2, 18, marker ? AMBER : TEAL);
     } else if (row % 2 == 0) {
         screen_rect(17, y, 446, 18, HEADER);
     }
     label(23, y, 361, WHITE, item->title);
-    label_right(454, y, 66, picked || item->filename ? AMBER : MUTED,
-                picked ? "Moving" : item->filename ? "File name" : item->image ? "Disc" : "PBP");
+    label_right(454, y, 66, marker || item->filename ? AMBER : MUTED,
+                marker ? marker : item->filename ? "File name" : item->image ? "Disc" : "PBP");
 }
 
 static void draw_preview(void)
@@ -202,13 +253,17 @@ static void draw_preview(void)
     label(22, 91, 314, MUTED, selected ? selected->title : "All groups");
     char count[32];
     unsigned rows = preview_rows();
+    if (!rows) {
+        label(23, 113, 410, WHITE, "Add titles from Uncategorized.");
+        return;
+    }
     unsigned end = preview_top + PAGE_ROWS < rows ? preview_top + PAGE_ROWS : rows;
     snprintf(count, sizeof(count), "%u-%u of %u", preview_top + 1, end, rows);
     label_right(457, 91, 100, MUTED, count);
 
     if (selected) {
         for (unsigned i = preview_top; i < end; ++i)
-            title_row(i - preview_top, &catalog.items[selected->first + i], false, false);
+            title_row(i - preview_top, &catalog.items[selected->first + i], false, NULL);
         return;
     }
     for (unsigned i = 0; i < catalog.group_count; ++i) {
@@ -224,7 +279,7 @@ static void draw_preview(void)
         unsigned begin = first + 1 > preview_top ? first + 1 : preview_top;
         for (unsigned row = begin; row < last && row < end; ++row)
             title_row(row - preview_top, &catalog.items[group->first + row - first - 1],
-                      false, false);
+                      false, NULL);
     }
 }
 
@@ -240,7 +295,67 @@ static void draw_manual(void)
     for (unsigned i = manual.top; i < group->count && i < manual.top + PAGE_ROWS; ++i) {
         const MenuItem *item = &catalog.items[group->first + manual.rows[i]];
         bool selected = i == manual.cursor;
-        title_row(i - manual.top, item, selected, selected && manual.picked >= 0);
+        title_row(i - manual.top, item, selected, selected && manual.picked >= 0 ? "Moving" : NULL);
+    }
+}
+
+static char key_character(unsigned key)
+{
+    char c = keyboard_keys[key];
+    return keyboard.uppercase && c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+}
+
+static void draw_keyboard(void)
+{
+    screen_rect(12, 85, 456, 143, PANEL);
+    label(22, 91, 100, TEAL, "Group name");
+    screen_rect(122, 88, 336, 22, HEADER);
+    const char *text = keyboard.text;
+    while (screen_text_width(text, false) > 319)
+        ++text;
+    label(130, 90, 320, *text ? WHITE : MUTED, *text ? text : "Type a name");
+
+    for (unsigned key = 0; key < KEY_ROWS * KEY_COLUMNS; ++key) {
+        int x = 17 + 45 * (key % KEY_COLUMNS);
+        int y = 116 + 26 * (key / KEY_COLUMNS);
+        char character[] = { key_character(key), '\0' };
+        const char *name = character[0] == ' ' ? "Space" : character;
+        bool focused = keyboard.key == key;
+        screen_rect(x, y, 43, 22, focused ? TEAL : HEADER);
+        int width = screen_text_width(name, false);
+        label(x + (43 - width) / 2, y + 2, width + 1, focused ? INK : WHITE, name);
+    }
+}
+
+static void draw_move_titles(void)
+{
+    const MenuGroup *group = &catalog.groups[0];
+    char count[40];
+    snprintf(count, sizeof(count), "%u selected", move.count);
+    screen_rect(12, 85, 456, 143, PANEL);
+    label(22, 91, 314, TEAL, "Select uncategorized titles");
+    label_right(457, 91, 105, MUTED, count);
+    for (unsigned i = move.titles.top; i < group->count && i < move.titles.top + PAGE_ROWS; ++i) {
+        const MenuItem *item = &catalog.items[group->first + i];
+        const char *marker = move.selected[i] ? "Selected" : is_running_app(item) ? "Running" : NULL;
+        title_row(i - move.titles.top, item, i == move.titles.cursor, marker);
+    }
+}
+
+static void draw_move_groups(void)
+{
+    screen_rect(12, 85, 456, 143, PANEL);
+    label(22, 91, 314, TEAL, "Choose a destination group");
+    for (unsigned row = 0; row < PAGE_ROWS && move.group.top + row + 1 < catalog.group_count; ++row) {
+        unsigned index = move.group.top + row;
+        const MenuGroup *group = &catalog.groups[index + 1];
+        int y = 111 + row * 18;
+        if (index == move.group.cursor) {
+            screen_rect(17, y, 446, 18, SELECTED);
+            screen_rect(17, y, 2, 18, TEAL);
+        }
+        label(23, y, 236, WHITE, group->title);
+        label_right(454, y, 190, MUTED, group->folder);
     }
 }
 
@@ -259,13 +374,19 @@ static void draw_footer(void)
     screen_rect(0, 233, WIDTH, 39, HEADER);
     screen_rect(0, 232, WIDTH, 1, EDGE);
     if (view == PREVIEW) {
-        button(15, 235, "X", "Apply A-Z");
         const MenuGroup *group = selected_group();
+        if (group ? group->count : catalog.count)
+            button(15, 235, "X", "Apply A-Z");
         if (group && group->count > 1)
             button(134, 235, "□", "Manual");
         button(260, 235, "O", "Back");
         button(356, 235, "Select", "Exit");
-        label(15, 253, 430, MUTED, "D-pad scrolls. Left/Right pages.");
+        if (catalog.categories.detected && uncategorized_selected()) {
+            button(15, 254, "△", "Move titles");
+            label(144, 253, 318, MUTED, "D-pad scrolls. Left/Right pages.");
+        } else {
+            label(15, 253, 430, MUTED, "D-pad scrolls. Left/Right pages.");
+        }
     } else if (view == MANUAL) {
         bool picked = manual.picked >= 0;
         button(15, 235, "X", picked ? "Place" : "Pick up");
@@ -279,6 +400,20 @@ static void draw_footer(void)
     } else if (view == ABOUT) {
         button(15, 238, "O", "Back");
         button(356, 238, "Select", "Exit");
+    } else if (view == NAME_GROUP) {
+        button(15, 235, "X", "Type");
+        button(82, 235, "□", "Backspace");
+        button(209, 235, "△", "Case");
+        button(310, 235, "Start", "Next");
+        button(15, 254, "O", "Back");
+        button(356, 254, "Select", "Exit");
+    } else if (view == PICK_TITLES || view == PICK_GROUP) {
+        button(15, 235, "X", view == PICK_TITLES ? "Mark title" : "Choose group");
+        if (view == PICK_TITLES)
+            button(130, 235, "□", "Choose group");
+        button(278, 235, "O", "Back");
+        button(356, 235, "Select", "Exit");
+        label(15, 253, 385, MUTED, "D-pad scrolls. Left/Right pages.");
     } else {
         button(15, 235, "X", "Preview");
         button(113, 235, "□", "Prefix");
@@ -291,7 +426,9 @@ static void draw_footer(void)
         button(15, 254, "Select", "Exit");
         button(113, 254, "Start", "About");
         button(222, 254, "Right", "Rescan");
-        if (catalog.filenames) {
+        if (catalog.categories.detected) {
+            button(330, 254, "Left", "New group");
+        } else if (catalog.filenames) {
             char fallback[48];
             snprintf(fallback, sizeof(fallback), "%u file names", catalog.filenames);
             label_right(465, 253, 134, AMBER, fallback);
@@ -309,8 +446,14 @@ static void draw_workspace(void)
         draw_preview();
     else if (view == MANUAL)
         draw_manual();
-    else
+    else if (view == ABOUT)
         draw_about();
+    else if (view == NAME_GROUP)
+        draw_keyboard();
+    else if (view == PICK_TITLES)
+        draw_move_titles();
+    else
+        draw_move_groups();
     draw_footer();
 }
 
@@ -353,6 +496,15 @@ static void draw(void)
         modal("Exit A2Z PSP?", "Return to the PSP Game menu.",
               manual_dirty() ? "Unsaved manual changes will be discarded." : "",
               "", "Exit", true);
+    } else if (dialog == CREATE_GROUP) {
+        modal("Create this group?", new_category.title, new_category.folder,
+              storage_names[drive], "Create", true);
+    } else if (dialog == MOVE_TITLES) {
+        char count[48];
+        snprintf(count, sizeof(count), "Move %u %s into this group.", move.count,
+                 move.count == 1 ? "title" : "titles");
+        const MenuGroup *target = move_target();
+        modal("Move selected titles?", target->title, count, target->folder, "Move", true);
     } else if (dialog == NOTICE) {
         modal(notice_title, notice_lines[0], notice_lines[1], notice_lines[2], "OK", false);
     }
@@ -423,6 +575,75 @@ static void rescan(void)
         snprintf(error, sizeof(error), "Storage error %08X", (unsigned)status);
         notice("Couldn't scan storage", "Check that the storage is available.",
                error, "Press Right to scan again.");
+    }
+}
+
+static void select_folder(const char *folder)
+{
+    for (unsigned i = 0; i < catalog.group_count; ++i) {
+        if (!strcmp(catalog.groups[i].folder, folder)) {
+            selection = i + 1;
+            if (selection >= PAGE_ROWS)
+                group_top = selection - PAGE_ROWS + 1;
+            return;
+        }
+    }
+}
+
+static const char *category_error(int status, char out[40])
+{
+    switch (status) {
+    case MENU_CATEGORY_NAME: return "Choose a valid group name.";
+    case MENU_CATEGORY_EXISTS: return "A group or folder already uses that name.";
+    case MENU_CATEGORY_NUMBERS: return "All group numbers from 00 to 99 are in use.";
+    case MENU_CATEGORY_PATH: return "The folder name is too long for Folders mode.";
+    case MENU_CATEGORY_TARGET: return "The destination group is unavailable.";
+    case MENU_CATEGORY_COLLISION: return "This group already has a file or folder with that name.";
+    case MENU_CATEGORY_CHANGED: return "The storage changed. Check the selection again.";
+    case MENU_CATEGORY_COUNT: return "Categories Lite Folders mode has eight group slots.";
+    default:
+        snprintf(out, 40, "Storage error %08X", (unsigned)status);
+        return out;
+    }
+}
+
+static void finish_category_create(void)
+{
+    dialog = CLOSED;
+    int status = category_create(storage.volumes[drive].device, &catalog.categories, &new_category);
+    if (status < 0) {
+        char error[40];
+        notice("Couldn't create group", category_error(status, error), "", "");
+        return;
+    }
+    rescan();
+    select_folder(new_category.folder);
+    if (dialog == CLOSED)
+        notice("Group created", new_category.folder, "Add a title to show it in the Game menu.", "");
+}
+
+static void finish_category_move(void)
+{
+    dialog = CLOSED;
+    const MenuGroup *target = move_target();
+    CategoryMoveResult result = category_move(&storage.volumes[drive], &catalog, move.selected, target);
+    char folder[MENU_NAME], item[MENU_NAME] = "";
+    strcpy(folder, target->folder);
+    if (result.item)
+        strcpy(item, result.item->title);
+    if (result.moved) {
+        rescan();
+        select_folder(folder);
+    }
+
+    char count[48], error[40];
+    if (result.error) {
+        snprintf(count, sizeof(count), "Moved %u of %u titles.", result.moved, move.count);
+        notice("Move couldn't finish", category_error(result.error, error), item, count);
+    } else if (dialog == CLOSED) {
+        snprintf(count, sizeof(count), "Moved %u %s.", result.moved,
+                 result.moved == 1 ? "title" : "titles");
+        notice("Titles moved", count, folder, "Restart VSH if the Game menu shows the old list.");
     }
 }
 
@@ -587,6 +808,130 @@ static void handle_manual(unsigned buttons)
     }
 }
 
+static bool category_tools_ready(void)
+{
+    if (pending > 0) {
+        dialog = RECOVER;
+        return false;
+    }
+    if (catalog.cat_prefix != catalog.categories.cat_prefix) {
+        prefix_mode = PREFIX_AUTO;
+        rescan();
+    }
+    return dialog == CLOSED && catalog.categories.detected;
+}
+
+static void open_new_category(void)
+{
+    if (!category_tools_ready())
+        return;
+    keyboard.text[0] = '\0';
+    keyboard.length = 0;
+    keyboard.key = 2 * KEY_COLUMNS;
+    keyboard.uppercase = true;
+    view = NAME_GROUP;
+}
+
+static void open_move(void)
+{
+    if (!category_tools_ready())
+        return;
+    if (catalog.group_count < 2) {
+        notice("Create a group first", "Press Left from the group list to create a group.", "", "");
+        return;
+    }
+    if (*catalog.groups[0].folder || !catalog.groups[0].count)
+        return;
+    selection = 1;
+    memset(&move, 0, sizeof(move));
+    view = PICK_TITLES;
+}
+
+static void handle_keyboard(unsigned buttons)
+{
+    if (buttons & PSP_CTRL_CIRCLE) {
+        view = GROUPS;
+    } else if (buttons & PSP_CTRL_START) {
+        int status = category_plan(storage.volumes[drive].device, &catalog.categories,
+                                   keyboard.text, &new_category);
+        if (status >= 0) {
+            dialog = CREATE_GROUP;
+        } else {
+            char error[40];
+            notice("Choose a group name", category_error(status, error), "", "");
+        }
+    } else if ((buttons & PSP_CTRL_CROSS) && keyboard.length < CATEGORY_NAME_MAX) {
+        keyboard.text[keyboard.length++] = key_character(keyboard.key);
+        keyboard.text[keyboard.length] = '\0';
+    } else if ((buttons & PSP_CTRL_SQUARE) && keyboard.length) {
+        keyboard.text[--keyboard.length] = '\0';
+    } else if (buttons & PSP_CTRL_TRIANGLE) {
+        keyboard.uppercase = !keyboard.uppercase;
+    } else {
+        unsigned row = keyboard.key / KEY_COLUMNS;
+        unsigned column = keyboard.key % KEY_COLUMNS;
+        if (buttons & PSP_CTRL_UP)
+            row = (row + KEY_ROWS - 1) % KEY_ROWS;
+        else if (buttons & PSP_CTRL_DOWN)
+            row = (row + 1) % KEY_ROWS;
+        else if (buttons & PSP_CTRL_LEFT)
+            column = (column + KEY_COLUMNS - 1) % KEY_COLUMNS;
+        else if (buttons & PSP_CTRL_RIGHT)
+            column = (column + 1) % KEY_COLUMNS;
+        keyboard.key = row * KEY_COLUMNS + column;
+    }
+}
+
+static void scroll_choices(ListPosition *list, unsigned count, unsigned buttons)
+{
+    int next = (int)list->cursor;
+    if (buttons & PSP_CTRL_UP)
+        --next;
+    else if (buttons & PSP_CTRL_DOWN)
+        ++next;
+    else if (buttons & PSP_CTRL_LEFT)
+        next -= PAGE_ROWS;
+    else if (buttons & PSP_CTRL_RIGHT)
+        next += PAGE_ROWS;
+    if (next < 0)
+        next = 0;
+    if ((unsigned)next >= count)
+        next = (int)count - 1;
+    list->cursor = (unsigned)next;
+    if (list->cursor < list->top)
+        list->top = list->cursor;
+    if (list->cursor >= list->top + PAGE_ROWS)
+        list->top = list->cursor - PAGE_ROWS + 1;
+}
+
+static void handle_move(unsigned buttons)
+{
+    if (buttons & PSP_CTRL_CIRCLE) {
+        view = view == PICK_GROUP ? PICK_TITLES : PREVIEW;
+    } else if (view == PICK_GROUP) {
+        if (buttons & PSP_CTRL_CROSS)
+            dialog = MOVE_TITLES;
+        else
+            scroll_choices(&move.group, catalog.group_count - 1, buttons);
+    } else if (buttons & PSP_CTRL_CROSS) {
+        const MenuItem *item = &catalog.items[catalog.groups[0].first + move.titles.cursor];
+        if (is_running_app(item)) {
+            notice("A2Z PSP is running", "Quit the app before moving this copy.", "", "");
+            return;
+        }
+        bool *selected = &move.selected[move.titles.cursor];
+        *selected = !*selected;
+        if (*selected)
+            ++move.count;
+        else
+            --move.count;
+    } else if ((buttons & PSP_CTRL_SQUARE) && move.count) {
+        view = PICK_GROUP;
+    } else {
+        scroll_choices(&move.titles, catalog.groups[0].count, buttons);
+    }
+}
+
 static void handle_input(unsigned buttons)
 {
     if (dialog == EXIT) {
@@ -610,6 +955,10 @@ static void handle_input(unsigned buttons)
             else if (dialog == DISCARD) {
                 view = PREVIEW;
                 dialog = CLOSED;
+            } else if (dialog == CREATE_GROUP) {
+                finish_category_create();
+            } else if (dialog == MOVE_TITLES) {
+                finish_category_move();
             } else {
                 finish_action(dialog);
             }
@@ -619,10 +968,15 @@ static void handle_input(unsigned buttons)
     if (view == PREVIEW) {
         if (buttons & PSP_CTRL_CIRCLE)
             view = GROUPS;
-        else if (buttons & (PSP_CTRL_START | PSP_CTRL_CROSS))
-            dialog = pending > 0 ? RECOVER : APPLY;
-        else if (buttons & PSP_CTRL_SQUARE)
+        else if (buttons & (PSP_CTRL_START | PSP_CTRL_CROSS)) {
+            const MenuGroup *group = selected_group();
+            if (group ? group->count : catalog.count)
+                dialog = pending > 0 ? RECOVER : APPLY;
+        } else if (buttons & PSP_CTRL_SQUARE)
             open_manual();
+        else if ((buttons & PSP_CTRL_TRIANGLE) && catalog.categories.detected &&
+                 uncategorized_selected())
+            open_move();
         else if (buttons & PSP_CTRL_UP)
             scroll_preview(-1);
         else if (buttons & PSP_CTRL_DOWN)
@@ -635,6 +989,14 @@ static void handle_input(unsigned buttons)
     }
     if (view == MANUAL) {
         handle_manual(buttons);
+        return;
+    }
+    if (view == NAME_GROUP) {
+        handle_keyboard(buttons);
+        return;
+    }
+    if (view == PICK_TITLES || view == PICK_GROUP) {
+        handle_move(buttons);
         return;
     }
     if (view == ABOUT) {
@@ -656,7 +1018,7 @@ static void handle_input(unsigned buttons)
                    "Install A2Z PSP on the card and launch it", "from Game > Memory Stick.");
         }
     } else if (buttons & PSP_CTRL_CROSS) {
-        if (catalog.count) {
+        if (catalog.group_count) {
             view = PREVIEW;
             preview_top = 0;
         } else if (pending > 0) {
@@ -672,6 +1034,8 @@ static void handle_input(unsigned buttons)
         rescan();
     } else if (buttons & PSP_CTRL_RIGHT) {
         rescan();
+    } else if ((buttons & PSP_CTRL_LEFT) && catalog.categories.detected) {
+        open_new_category();
     } else if (buttons & PSP_CTRL_START) {
         view = ABOUT;
     }
@@ -707,7 +1071,8 @@ int main(int argc, char **argv)
         return 1;
     }
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
-    internal_launch = argc > 0 && argv[0] && strncasecmp(argv[0], SYSTEM_DEVICE, 4) == 0;
+    executable = argc > 0 ? argv[0] : NULL;
+    internal_launch = executable && strncasecmp(executable, SYSTEM_DEVICE, 4) == 0;
     redirection = storage_redirection();
     drive = internal_launch ? SYSTEM_STORAGE : MEMORY_STICK;
     rescan();
@@ -721,7 +1086,7 @@ int main(int argc, char **argv)
         unsigned buttons = pad.Buttons & ~last_buttons;
         last_buttons = pad.Buttons;
         unsigned repeatable = PSP_CTRL_UP | PSP_CTRL_DOWN;
-        if (view == PREVIEW || view == MANUAL)
+        if (view != GROUPS && view != ABOUT)
             repeatable |= PSP_CTRL_LEFT | PSP_CTRL_RIGHT;
         unsigned direction = pad.Buttons & repeatable;
         uint64_t now = sceKernelGetSystemTimeWide();

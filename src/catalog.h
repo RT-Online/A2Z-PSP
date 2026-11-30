@@ -15,6 +15,14 @@
 typedef enum { PREFIX_AUTO, PREFIX_CAT, PREFIX_ANY } PrefixMode;
 
 typedef struct {
+    bool detected;
+    bool cat_prefix;
+    bool numbered;
+    bool folder_mode;
+    unsigned uncategorized;
+} CategorySettings;
+
+typedef struct {
     char path[MENU_PATH];
     char title[MENU_NAME];
     char category[MENU_NAME];
@@ -24,6 +32,7 @@ typedef struct {
 
 typedef struct {
     char title[MENU_NAME];
+    char folder[MENU_NAME];
     unsigned first;
     unsigned count;
 } MenuGroup;
@@ -36,6 +45,7 @@ typedef struct {
     unsigned group_count;
     unsigned filenames;
     bool cat_prefix;
+    CategorySettings categories;
 } Catalog;
 
 typedef void (*MenuProgress)(const char *phase, unsigned done, unsigned total);
